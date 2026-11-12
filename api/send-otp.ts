@@ -191,7 +191,8 @@ export default async function handler(req: any, res: any) {
     }
 
     // 5. Send OTP via Office 365 SMTP
-    const fromAddress = process.env.SMTP_FROM || process.env.SMTP_USER || 'software.2040@pgel.in';
+    const smtpAuthUser = process.env.SMTP_USER || 'verify.software2040@pgel.in';
+    const fromAddress = process.env.SMTP_FROM || smtpAuthUser;
     const fromName = process.env.SMTP_FROM_NAME || 'IT Department - PG Group';
     const subject = `[Canteen Feedback] Admin Login Security OTP: ${otp}`;
 
@@ -240,6 +241,7 @@ export default async function handler(req: any, res: any) {
       const transporter = getTransporter();
       const mailPromise = transporter.sendMail({
         from: `"${fromName}" <${fromAddress}>`,
+        replyTo: 'software.2040@pgel.in',
         to: cleanEmail,
         subject,
         html: htmlBody,
