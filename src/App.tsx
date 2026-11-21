@@ -221,9 +221,18 @@ export const App: React.FC = () => {
           setAppMode('kiosk');
           setActiveAdmin(null);
         } else {
-          // Default start screen on refresh
-          setIsQrKiosk(false);
-          setAppMode('start_screen');
+          // Check if admin is already logged in (never auto-logout on refresh or idle)
+          const existingSession = getCurrentAdminSession();
+          if (existingSession) {
+            setActiveAdmin(existingSession);
+            setAppMode('admin_dashboard');
+            setIsQrKiosk(false);
+            requestNotificationPermission();
+          } else {
+            // Default start screen on refresh when not logged in
+            setIsQrKiosk(false);
+            setAppMode('start_screen');
+          }
           await migrateLocalPlantsToApi();
         }
 

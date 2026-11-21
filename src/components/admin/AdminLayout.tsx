@@ -146,8 +146,8 @@ export const AdminLayout: React.FC<Props> = ({
         }`}
       >
         <div className="space-y-4">
-          {/* Top Header of Sidebar: ONLY 3-Lines Menu Icon */}
-          <div className="flex items-center justify-center pb-2.5 border-b border-slate-100">
+          {/* Top Header of Sidebar: 3-Lines Menu Icon + Live Blink Indicator */}
+          <div className={`flex items-center pb-2.5 border-b border-slate-100 ${isCollapsed ? 'justify-center' : 'justify-between px-1'}`}>
             <button
               onClick={toggleSidebar}
               className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
@@ -155,6 +155,15 @@ export const AdminLayout: React.FC<Props> = ({
             >
               <Menu className="w-4 h-4" />
             </button>
+            {!isCollapsed && (
+              <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 shadow-2xs select-none">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-600"></span>
+                </span>
+                <span className="text-[10px] font-black tracking-wider text-emerald-700 uppercase">LIVE</span>
+              </div>
+            )}
           </div>
 
           {/* Navigation Links */}
@@ -215,6 +224,18 @@ export const AdminLayout: React.FC<Props> = ({
 
               <PgLogo size="lg" showText={true} />
 
+              {/* Real-time Live Blinking Logo / Badge */}
+              <div 
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50/90 border border-emerald-300 text-emerald-800 shadow-2xs select-none"
+                title="Real-time Portal Live Status: Connected & Syncing"
+              >
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-600"></span>
+                </span>
+                <Radio className="w-3.5 h-3.5 text-emerald-600 animate-pulse" />
+                <span className="text-[11px] font-black tracking-wider uppercase">LIVE</span>
+              </div>
             </div>
 
             {/* Right Header Buttons */}
@@ -300,7 +321,16 @@ export const AdminLayout: React.FC<Props> = ({
             >
               <div className="space-y-5">
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <PgLogo className="h-8" showText={true} />
+                  <div className="flex items-center gap-2">
+                    <PgLogo className="h-8" showText={true} />
+                    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-300">
+                      <span className="relative flex h-2 w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-600"></span>
+                      </span>
+                      <span className="text-[10px] font-black tracking-wider text-emerald-700 uppercase">LIVE</span>
+                    </div>
+                  </div>
                   <button onClick={() => setMobileOpen(false)} className="p-1.5 text-slate-400">
                     <X className="w-5 h-5" />
                   </button>

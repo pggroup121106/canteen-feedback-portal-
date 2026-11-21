@@ -848,35 +848,25 @@ export const deleteMultipleFeedbackEntries = async (ids: string[]): Promise<void
   setLocalData(STORAGE_KEYS.FEEDBACKS, updated);
 };
 
-const ADMIN_SESSION_HOURS = 12;
-
-type StoredAdminSession = {
-  admin: AdminProfile;
-  expiresAt: number;
-};
-
 const isAdminProfile = (value: unknown): value is AdminProfile => {
   return Boolean(value && typeof value === 'object' && 'email' in (value as object) && 'id' in (value as object));
 };
 
 export const getCurrentAdminSession = (): AdminProfile | null => {
-  const raw = getLocalData<StoredAdminSession | AdminProfile | null>(STORAGE_KEYS.CURRENT_ADMIN, null);
+  const raw = getLocalData<any>(STORAGE_KEYS.CURRENT_ADMIN, null);
   if (!raw) return null;
 
-  // Legacy format: bare AdminProfile
-  if (isAdminProfile(raw) && !('expiresAt' in raw)) {
+  // If stored in object with admin property (legacy wrapped format)
+  if (raw && typeof raw === 'object' && 'admin' in raw && raw.admin) {
+    return raw.admin as AdminProfile;
+  }
+
+  // If bare AdminProfile
+  if (isAdminProfile(raw)) {
     return raw;
   }
 
-  const session = raw as StoredAdminSession;
-  if (!session.admin || !session.expiresAt) return null;
-
-  if (Date.now() > session.expiresAt) {
-    setLocalData(STORAGE_KEYS.CURRENT_ADMIN, null);
-    return null;
-  }
-
-  return session.admin;
+  return null;
 };
 
 export const setAdminSession = (admin: AdminProfile | null): void => {
@@ -885,11 +875,8 @@ export const setAdminSession = (admin: AdminProfile | null): void => {
     return;
   }
 
-  const payload: StoredAdminSession = {
-    admin,
-    expiresAt: Date.now() + ADMIN_SESSION_HOURS * 60 * 60 * 1000,
-  };
-  setLocalData(STORAGE_KEYS.CURRENT_ADMIN, payload);
+  // Permanent persistent session - NEVER auto-expires, remains until explicit user logout
+  setLocalData(STORAGE_KEYS.CURRENT_ADMIN, admin);
 };
 
 export const updateFeedbackAction = async (
