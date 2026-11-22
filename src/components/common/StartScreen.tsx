@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { Play } from 'lucide-react';
+import { Play, SkipForward } from 'lucide-react';
 import { PG_LOGO_DATA_URI } from '../../lib/pgLogoData';
 
 interface Props {
@@ -29,6 +29,13 @@ export const StartScreen: React.FC<Props> = ({ onComplete }) => {
     onComplete();
   };
 
+  const handleSkip = () => {
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+    onComplete();
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col items-center justify-center select-none overflow-hidden">
       {/* ═══ 1. Clean Minimalist Start Screen (Sample UI Layout) ═══ */}
@@ -38,7 +45,7 @@ export const StartScreen: React.FC<Props> = ({ onComplete }) => {
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="flex flex-col items-center justify-center p-6 text-center max-w-md w-full space-y-8"
+          className="flex flex-col items-center justify-center p-6 text-center max-w-md w-full space-y-6"
         >
           {/* Official PG Logo */}
           <div className="flex items-center justify-center">
@@ -60,23 +67,45 @@ export const StartScreen: React.FC<Props> = ({ onComplete }) => {
             </p>
           </div>
 
-          {/* Start App Button (Starts Video Animation with Built-in Sound) */}
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.96 }}
-            onClick={handleStart}
-            className="px-8 sm:px-10 py-3 sm:py-3.5 bg-[#0284c7] hover:bg-[#0369a1] text-white rounded-full font-black text-sm sm:text-base tracking-wide shadow-lg shadow-sky-500/30 transition-all cursor-pointer flex items-center gap-2"
-          >
-            <Play className="w-4 h-4 fill-white" />
-            <span>Start App</span>
-          </motion.button>
+          <div className="flex flex-col items-center gap-3 w-full pt-2">
+            {/* Start App Button (Starts Video Animation with Built-in Sound) */}
+            <motion.button
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.96 }}
+              onClick={handleStart}
+              className="px-8 sm:px-10 py-3 sm:py-3.5 bg-[#0284c7] hover:bg-[#0369a1] text-white rounded-full font-black text-sm sm:text-base tracking-wide shadow-lg shadow-sky-500/30 transition-all cursor-pointer flex items-center gap-2"
+            >
+              <Play className="w-4 h-4 fill-white" />
+              <span>Start App</span>
+            </motion.button>
+
+            {/* Skip Intro Button below Start App Button */}
+            <button
+              onClick={handleSkip}
+              className="text-xs sm:text-sm font-semibold text-slate-400 hover:text-[#0284c7] transition-all cursor-pointer flex items-center gap-1.5 py-1 px-3 rounded-lg hover:bg-slate-50"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              <span>Skip Intro Video</span>
+            </button>
+          </div>
         </motion.div>
       )}
 
-      {/* ═══ 2. Fullscreen Video Animation (Edge-to-edge seamless playback without any black side boxes) ═══ */}
+      {/* ═══ 2. Fullscreen Video Animation (Edge-to-edge seamless playback with Skip Button) ═══ */}
       <div className={`fixed inset-0 z-50 bg-white flex items-center justify-center transition-opacity duration-300 ${
         isPlayingVideo ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       }`}>
+        {/* Floating Skip Button during video playback */}
+        {isPlayingVideo && (
+          <button
+            onClick={handleSkip}
+            className="absolute top-5 right-5 sm:top-8 sm:right-8 z-60 px-4 py-2 rounded-full bg-slate-900/70 hover:bg-slate-900/90 backdrop-blur-md text-white font-bold text-xs sm:text-sm tracking-wide flex items-center gap-2 shadow-xl transition-all cursor-pointer border border-white/20 hover:scale-105"
+          >
+            <span>Skip</span>
+            <SkipForward className="w-3.5 h-3.5" />
+          </button>
+        )}
+
         <video
           ref={videoRef}
           src="/intro-animation-optimized.mp4"
