@@ -157,17 +157,23 @@ export const App: React.FC = () => {
     // Never alert on employee kiosk — sound/notification are admin-only
     if (appModeRef.current === 'kiosk' || !activeAdminRef.current) return;
 
-    // Strict location/plant filtering for HR Admin alerts
-    if (activeAdminRef.current.role === 'hr_admin') {
-      const assignedPlant = activeAdminRef.current.plant_id;
-      const assignedLocation = activeAdminRef.current.location?.toLowerCase();
+    const currentAdmin = activeAdminRef.current;
+    const hasSpecificPlant = Boolean(currentAdmin.plant_id && currentAdmin.plant_id !== 'all');
+    const hasSpecificLocation = Boolean(currentAdmin.location && currentAdmin.location !== 'all');
 
-      if (assignedPlant && assignedPlant !== 'all' && entry.plant_id !== assignedPlant) {
-        return;
-      }
-      if (assignedLocation && assignedLocation !== 'all' && entry.plant_location?.toLowerCase() !== assignedLocation) {
-        return;
-      }
+    // Strict location/plant filtering: users ONLY get alerts for their assigned plant/location
+    if (hasSpecificPlant) {
+      const targetPlant = currentAdmin.plant_id!.toLowerCase();
+      const matchId = entry.plant_id?.toLowerCase() === targetPlant;
+      const matchCode = entry.plant_code?.toLowerCase() === targetPlant;
+      const matchName = entry.plant_name?.toLowerCase() === targetPlant;
+      if (!matchId && !matchCode && !matchName) return;
+    } else if (hasSpecificLocation) {
+      const targetLocation = currentAdmin.location!.trim().toLowerCase();
+      const matchLoc = entry.plant_location?.trim().toLowerCase() === targetLocation;
+      if (!matchLoc) return;
+    } else if (currentAdmin.role !== 'super_admin') {
+      return; // No assignment -> no alerts
     }
 
     try {
@@ -407,75 +413,114 @@ export const App: React.FC = () => {
     setSettings(updated);
   };
 
-  // Strict Plant & Location Access Control Filtering for HR Admins (All Hooks called unconditionally at top)
+  // Strict Plant & Location Access Control: Users strictly ONLY have access to their assigned plant / location
   const effectivePlants = useMemo(() => {
-    if (!activeAdmin || activeAdmin.role === 'super_admin') {
+    if (!activeAdmin) return plants;
+
+    const hasSpecificPlant = Boolean(activeAdmin.plant_id && activeAdmin.plant_id !== 'all');
+    const hasSpecificLocation = Boolean(activeAdmin.location && activeAdmin.location !== 'all');
+
+    // Unrestricted Super Admin with no specific scope
+    if (activeAdmin.role === 'super_admin' && !hasSpecificPlant && !hasSpecificLocation) {
       return plants;
     }
-    // HR Admin with specific plant
-    if (activeAdmin.plant_id && activeAdmin.plant_id !== 'all') {
+
+    // 1. Specific Plant Access
+    if (hasSpecificPlant) {
+      const targetPlantId = activeAdmin.plant_id!.toLowerCase();
       const match = plants.filter(p => 
-        p.id === activeAdmin.plant_id || 
-        (p.code && activeAdmin.plant_id && p.code.toLowerCase() === activeAdmin.plant_id.toLowerCase()) ||
-        (p.name && activeAdmin.plant_id && p.name.toLowerCase() === activeAdmin.plant_id.toLowerCase())
+        p.id.toLowerCase() === targetPlantId || 
+        (p.code && p.code.toLowerCase() === targetPlantId) ||
+        (p.name && p.name.toLowerCase() === targetPlantId)
       );
       if (match.length > 0) return match;
     }
-    // HR Admin with specific location
-    if (activeAdmin.location && activeAdmin.location !== 'all') {
-      return plants.filter(p => p.location.toLowerCase() === activeAdmin.location!.toLowerCase());
+
+    // 2. Specific Location Access
+    if (hasSpecificLocation) {
+      const targetLocation = activeAdmin.location!.trim().toLowerCase();
+      return plants.filter(p => p.location && p.location.trim().toLowerCase() === targetLocation);
     }
+
+    // 3. Restricted role with no assignment gets zero plants
+    if (activeAdmin.role !== 'super_admin') {
+      return [];
+    }
+
     return plants;
   }, [activeAdmin, plants]);
 
   const effectiveFeedbacks = useMemo(() => {
-    if (!activeAdmin || activeAdmin.role === 'super_admin') {
+    if (!activeAdmin) return [];
+
+    const hasSpecificPlant = Boolean(activeAdmin.plant_id && activeAdmin.plant_id !== 'all');
+    const hasSpecificLocation = Boolean(activeAdmin.location && activeAdmin.location !== 'all');
+
+    // Unrestricted Super Admin
+    if (activeAdmin.role === 'super_admin' && !hasSpecificPlant && !hasSpecificLocation) {
       return feedbacks;
     }
 
-    const assignedPlantId = activeAdmin.plant_id;
-    const assignedLocation = activeAdmin.location?.trim().toLowerCase();
+    const allowedPlantIds = new Set(effectivePlants.map(p => p.id.toLowerCase()));
+    const allowedPlantCodes = new Set(effectivePlants.map(p => p.code?.toLowerCase()).filter(Boolean));
+    const allowedPlantNames = new Set(effectivePlants.map(p => p.name?.toLowerCase()).filter(Boolean));
+    const allowedPlantLocations = new Set(effectivePlants.map(p => p.location?.toLowerCase()).filter(Boolean));
 
-    // 1. If HR Admin has an assigned specific plant:
-    if (assignedPlantId && assignedPlantId !== 'all') {
-      const matchedPlant = plants.find(p => 
-        p.id === assignedPlantId || 
-        (p.code && p.code.toLowerCase() === assignedPlantId.toLowerCase()) ||
-        (p.name && p.name.toLowerCase() === assignedPlantId.toLowerCase())
-      );
-
+    // 1. If assigned to a specific plant:
+    if (hasSpecificPlant) {
+      const targetPlantId = activeAdmin.plant_id!.toLowerCase();
       return feedbacks.filter((f) => {
-        if (f.plant_id === assignedPlantId) return true;
-        if (matchedPlant) {
-          if (f.plant_id === matchedPlant.id) return true;
-          if (f.plant_code && matchedPlant.code && f.plant_code.toLowerCase() === matchedPlant.code.toLowerCase()) return true;
-          if (f.plant_name && matchedPlant.name && f.plant_name.toLowerCase() === matchedPlant.name.toLowerCase()) return true;
-        }
+        if (f.plant_id && (f.plant_id.toLowerCase() === targetPlantId || allowedPlantIds.has(f.plant_id.toLowerCase()))) return true;
+        if (f.plant_code && allowedPlantCodes.has(f.plant_code.toLowerCase())) return true;
+        if (f.plant_name && allowedPlantNames.has(f.plant_name.toLowerCase())) return true;
         return false;
       });
     }
 
-    // 2. If HR Admin has an assigned location (and no specific plant):
-    if (assignedLocation && assignedLocation !== 'all') {
-      const plantsInLocation = plants.filter(p => p.location?.toLowerCase() === assignedLocation);
-      const plantIdsInLocation = new Set(plantsInLocation.map(p => p.id));
-      const plantNamesInLocation = new Set(plantsInLocation.map(p => p.name.toLowerCase()));
-
+    // 2. If assigned to a specific location:
+    if (hasSpecificLocation) {
+      const targetLocation = activeAdmin.location!.trim().toLowerCase();
       return feedbacks.filter((f) => {
-        if (f.plant_location && f.plant_location.toLowerCase() === assignedLocation) return true;
-        if (f.plant_id && plantIdsInLocation.has(f.plant_id)) return true;
-        if (f.plant_name && plantNamesInLocation.has(f.plant_name.toLowerCase())) return true;
+        if (f.plant_location && f.plant_location.trim().toLowerCase() === targetLocation) return true;
+        if (f.plant_id && allowedPlantIds.has(f.plant_id.toLowerCase())) return true;
+        if (f.plant_name && allowedPlantNames.has(f.plant_name.toLowerCase())) return true;
+        if (f.plant_location && allowedPlantLocations.has(f.plant_location.toLowerCase())) return true;
         return false;
       });
     }
 
-    // 3. Fallback for HR Admin with no assignment
-    if (activeAdmin.role === 'hr_admin') {
+    // 3. Fallback for non-super-admin with no assignment
+    if (activeAdmin.role !== 'super_admin') {
       return [];
     }
 
     return feedbacks;
-  }, [activeAdmin, feedbacks, plants]);
+  }, [activeAdmin, feedbacks, effectivePlants]);
+
+  // Strict Action Management access scoping
+  const effectiveActions = useMemo(() => {
+    if (!activeAdmin) return [];
+
+    const hasSpecificPlant = Boolean(activeAdmin.plant_id && activeAdmin.plant_id !== 'all');
+    const hasSpecificLocation = Boolean(activeAdmin.location && activeAdmin.location !== 'all');
+
+    if (activeAdmin.role === 'super_admin' && !hasSpecificPlant && !hasSpecificLocation) {
+      return actions;
+    }
+
+    const allowedPlantIds = new Set(effectivePlants.map(p => p.id.toLowerCase()));
+    const allowedPlantCodes = new Set(effectivePlants.map(p => p.code?.toLowerCase()).filter(Boolean));
+    const allowedPlantNames = new Set(effectivePlants.map(p => p.name?.toLowerCase()).filter(Boolean));
+    const allowedLocations = new Set(effectivePlants.map(p => p.location?.toLowerCase()).filter(Boolean));
+    const allowedFeedbackIds = new Set(effectiveFeedbacks.map(f => f.id));
+
+    return actions.filter((a) => {
+      if (a.plant_id && allowedPlantIds.has(a.plant_id.toLowerCase())) return true;
+      if (a.plant_name && allowedPlantNames.has(a.plant_name.toLowerCase())) return true;
+      if (a.feedback_ids && a.feedback_ids.some(id => allowedFeedbackIds.has(id))) return true;
+      return false;
+    });
+  }, [actions, activeAdmin, effectivePlants, effectiveFeedbacks]);
 
   const dashboardStats = useMemo(() => {
     return calculateDashboardStats(effectiveFeedbacks);
@@ -542,8 +587,12 @@ export const App: React.FC = () => {
             settings={settings}
             activeTab={adminTab}
             onTabChange={(tab) => {
-              // HR Admin restriction — only allow dashboard, unsatisfied, actions, action_history, feed
-              if (activeAdmin.role === 'hr_admin' && (tab === 'logs' || tab === 'settings' || tab === 'email_logs')) {
+              const hasSpecificPlant = Boolean(activeAdmin.plant_id && activeAdmin.plant_id.toLowerCase() !== 'all');
+              const hasSpecificLocation = Boolean(activeAdmin.location && activeAdmin.location.toLowerCase() !== 'all');
+              const isRestricted = activeAdmin.role !== 'super_admin' || hasSpecificPlant || hasSpecificLocation;
+
+              // Restricted Admin cannot access settings, logs, or email_logs
+              if (isRestricted && (tab === 'logs' || tab === 'settings' || tab === 'email_logs')) {
                 return; // Silently block restricted tabs
               }
               if (tab === 'feed') setUnreadCount(0);
@@ -582,7 +631,7 @@ export const App: React.FC = () => {
               <UnsatisfiedFeedbackView
                 feedbacks={effectiveFeedbacks}
                 plants={effectivePlants}
-                actions={actions}
+                actions={effectiveActions}
                 onOpenActionModal={(selectedList) => {
                   setSelectedFeedbacksForAction(selectedList);
                   setEditingActionForModal(null);
@@ -595,7 +644,7 @@ export const App: React.FC = () => {
               <ActionManagementView
                 feedbacks={effectiveFeedbacks}
                 plants={effectivePlants}
-                actions={actions}
+                actions={effectiveActions}
                 adminName={activeAdmin?.full_name}
                 onRefreshActions={loadActionsData}
                 onUpdateFeedbackEntry={handleUpdateEntry}
@@ -604,7 +653,7 @@ export const App: React.FC = () => {
 
             {adminTab === 'action_history' && (
               <ActionTakenHistoryView
-                actions={actions}
+                actions={effectiveActions}
                 plants={effectivePlants}
                 currentAdminRole={activeAdmin?.role}
                 onEditAction={(action) => {

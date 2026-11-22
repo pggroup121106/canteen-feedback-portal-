@@ -35,9 +35,6 @@ export const PgLogo: React.FC<Props> = ({
           <span className="text-sm sm:text-base md:text-lg font-black text-slate-900 tracking-tight whitespace-nowrap">
             PG CANTEEN PORTAL
           </span>
-          <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[9px] font-black uppercase tracking-wider hidden sm:inline-block shadow-2xs border border-emerald-200">
-            LIVE
-          </span>
         </div>
       )}
     </div>

@@ -74,7 +74,9 @@ export const AdminLayout: React.FC<Props> = ({
 
   const collapseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const isHrAdmin = admin.role === 'hr_admin';
+  const hasSpecificPlant = Boolean(admin.plant_id && admin.plant_id.toLowerCase() !== 'all');
+  const hasSpecificLocation = Boolean(admin.location && admin.location.toLowerCase() !== 'all');
+  const isRestrictedAdmin = admin.role !== 'super_admin' || hasSpecificPlant || hasSpecificLocation;
 
   const allNavItems = [
     { id: 'dashboard', label: 'Feedback Overview', icon: LayoutDashboard },
@@ -87,8 +89,8 @@ export const AdminLayout: React.FC<Props> = ({
     { id: 'settings', label: 'System Settings', icon: Settings },
   ] as const;
 
-  // HR Admin gets Dashboard, Unsatisfied, Action Management, Action History, and Employee Feed
-  const navItems = isHrAdmin
+  // Restricted Admin (by Plant / Location or Role) only sees their operational tabs
+  const navItems = isRestrictedAdmin
     ? allNavItems.filter(item => 
         item.id === 'dashboard' || 
         item.id === 'unsatisfied' || 
