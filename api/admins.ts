@@ -106,6 +106,17 @@ export default async function handler(req: any, res: any) {
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
+  // Check Redis config first — fail fast with clear message
+  try {
+    getRedis(); // throws if env vars missing
+  } catch (configErr: any) {
+    console.error('Admins API: Redis not configured:', configErr?.message);
+    if (req.method === 'GET') {
+      return res.status(200).json({ admins: [SEED_IT_ADMIN], count: 1 });
+    }
+    return res.status(503).json({ error: 'Redis not configured. Add KV env vars in Vercel.' });
+  }
+
   try {
     let body = req.body;
     if (typeof body === 'string') {

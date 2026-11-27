@@ -20,6 +20,12 @@ const SEED_IT_ADMIN: AdminProfile = {
   created_at: new Date().toISOString(),
 };
 
+// All seed/hardcoded super admin emails (must match send-otp.ts)
+const SEED_SUPER_ADMIN_EMAILS = [
+  'software.2040@pgel.in',
+  'verify.software2040@pgel.in',
+];
+
 function getRedis(): Redis {
   const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -41,16 +47,18 @@ function parseAdmin(raw: unknown): AdminProfile | null {
 
 async function findAuthorizedAdmin(redis: Redis, email: string): Promise<AdminProfile | null> {
   const normalized = email.trim().toLowerCase();
+
+  // Check seed super admin emails first (no Redis lookup needed)
+  if (SEED_SUPER_ADMIN_EMAILS.includes(normalized)) {
+    return { ...SEED_IT_ADMIN, email: normalized };
+  }
+
   const rows = await redis.lrange(ADMINS_LIST_KEY, 0, 999);
   for (const row of rows || []) {
     const admin = parseAdmin(row);
     if (admin?.email && admin.email.trim().toLowerCase() === normalized) {
       return admin;
     }
-  }
-
-  if (normalized === SEED_IT_ADMIN.email.toLowerCase()) {
-    return SEED_IT_ADMIN;
   }
 
   return null;
@@ -168,6 +176,11 @@ export default async function handler(req: any, res: any) {
     });
   } catch (error: any) {
     console.error('[verify-otp] Verification error:', error);
+    const msg = error?.message || String(error);
+    // Surface KV config error clearly instead of hiding as "Invalid OTP"
+    if (msg.includes('Missing KV') || msg.includes('KV_REST_API')) {
+      return res.status(503).json({ error: 'Server configuration error: Redis not connected. Contact IT admin.' });
+    }
     return res.status(500).json({
       error: 'Invalid OTP. Please try again.',
     });

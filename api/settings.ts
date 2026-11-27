@@ -23,9 +23,16 @@ export default async function handler(req: any, res: any) {
     return res.status(200).end();
   }
 
+  let redis: Redis | null = null;
   try {
-    const redis = getRedis();
+    redis = getRedis();
+  } catch (configErr: any) {
+    console.error('Settings API: Redis not configured:', configErr?.message);
+    if (req.method === 'GET') return res.status(200).json({ settings: null });
+    return res.status(503).json({ error: 'Redis not configured. Add KV env vars in Vercel.' });
+  }
 
+  try {
     if (req.method === 'GET') {
       const raw = await redis.get(SETTINGS_KEY);
       let settings = null;
