@@ -1,17 +1,4 @@
-import { Redis } from '@upstash/redis';
-
-const PLANTS_KEY = 'canteen:plants';
-
-function getRedis(): Redis {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-
-  if (!url || !token) {
-    throw new Error('Missing KV_REST_API_URL / KV_REST_API_TOKEN');
-  }
-
-  return new Redis({ url, token });
-}
+import { getSupabase, isSupabaseEnvConfigured, parseJsonBody } from './_supabase';
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -23,35 +10,28 @@ export default async function handler(req: any, res: any) {
     return res.status(200).end();
   }
 
-  let redis: Redis | null = null;
-  try {
-    redis = getRedis();
-  } catch (configErr: any) {
-    console.error('Plants API: Redis not configured:', configErr?.message);
-    // Return empty data gracefully so frontend falls back to local defaults
+  if (!isSupabaseEnvConfigured()) {
     if (req.method === 'GET') return res.status(200).json({ plants: null });
-    return res.status(503).json({ error: 'Redis not configured. Add KV env vars in Vercel.' });
+    return res.status(503).json({ error: 'Supabase not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Vercel.' });
   }
 
   try {
+    const supabase = getSupabase();
+
     if (req.method === 'GET') {
-      const raw = await redis.get(PLANTS_KEY);
-      let plants = null;
-      if (raw) {
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        plants = Array.isArray(parsed) ? parsed : null;
-      }
-      return res.status(200).json({ plants });
+      const { data, error } = await supabase
+        .from('plants')
+        .select('*')
+        .order('created_at', { ascending: true });
+
+      if (error) throw error;
+      return res.status(200).json({ plants: data && data.length > 0 ? data : null });
     }
 
     if (req.method === 'PUT') {
-      let body = req.body;
-      if (typeof body === 'string') {
-        try {
-          body = JSON.parse(body);
-        } catch {
-          return res.status(400).json({ error: 'Invalid JSON body' });
-        }
+      const body = parseJsonBody(req.body);
+      if (body === null) {
+        return res.status(400).json({ error: 'Invalid JSON body' });
       }
 
       const plants = body?.plants;
@@ -63,7 +43,22 @@ export default async function handler(req: any, res: any) {
         (p: any) => p && typeof p === 'object' && typeof p.id === 'string' && p.id.trim()
       );
 
-      await redis.set(PLANTS_KEY, JSON.stringify(clean));
+      if (clean.length > 0) {
+        const { error: upsertErr } = await supabase.from('plants').upsert(clean, { onConflict: 'id' });
+        if (upsertErr) throw upsertErr;
+      }
+
+      // Remove plants that are no longer in the list
+      const keepIds = clean.map((p: any) => p.id);
+      const { data: existingRows } = await supabase.from('plants').select('id');
+      const toDelete = (existingRows || [])
+        .map((r: any) => r.id)
+        .filter((id: string) => !keepIds.includes(id));
+
+      if (toDelete.length > 0) {
+        await supabase.from('plants').delete().in('id', toDelete);
+      }
+
       return res.status(200).json({ ok: true, plants: clean });
     }
 

@@ -1,19 +1,16 @@
-import { Redis } from '@upstash/redis';
+import { getSupabase, isSupabaseEnvConfigured, parseJsonBody } from './_supabase';
 
 type AdminProfile = {
   id: string;
   employee_id?: string;
   email: string;
   full_name: string;
-  role: 'super_admin' | 'hr_admin' | 'canteen_admin' | 'read_only_admin';
+  role: 'super_admin' | 'it_admin' | 'hr_admin' | 'canteen_admin' | 'read_only_admin';
   location?: string;
   plant_id?: string;
   created_at?: string;
 };
 
-const LIST_KEY = 'canteen:admins:list';
-
-/** Default IT Admin — only this email can login until IT grants more access */
 const SEED_IT_ADMIN: AdminProfile = {
   id: 'admin-it-1',
   email: 'software.2040@pgel.in',
@@ -22,80 +19,44 @@ const SEED_IT_ADMIN: AdminProfile = {
   created_at: new Date().toISOString(),
 };
 
-/** Old seed email (SMTP mailbox) — migrate to real IT Admin login id */
 const LEGACY_IT_EMAIL = 'verify.software2040@pgel.in';
 
-function getRedis(): Redis {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) {
-    throw new Error('Missing KV_REST_API_URL / KV_REST_API_TOKEN');
-  }
-  return new Redis({ url, token });
-}
-
-function parseAdmin(raw: unknown): AdminProfile | null {
-  try {
-    const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!value || typeof value !== 'object' || !('email' in (value as object))) return null;
-    return value as AdminProfile;
-  } catch {
-    return null;
-  }
-}
-
 async function listAdmins(): Promise<AdminProfile[]> {
-  const redis = getRedis();
-  const rows = await redis.lrange(LIST_KEY, 0, 999);
-  const seen = new Set<string>();
-  const admins: AdminProfile[] = [];
+  const supabase = getSupabase();
+  const { data, error } = await supabase
+    .from('admin_users')
+    .select('*')
+    .order('created_at', { ascending: false });
 
-  for (const row of rows || []) {
-    const admin = parseAdmin(row);
-    if (!admin?.email) continue;
-    const key = admin.email.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    admins.push(admin);
-  }
+  if (error) throw error;
+
+  const admins = (data || []) as AdminProfile[];
 
   if (admins.length === 0) {
-    await redis.lpush(LIST_KEY, JSON.stringify(SEED_IT_ADMIN));
+    await supabase.from('admin_users').upsert(SEED_IT_ADMIN, { onConflict: 'id' });
     return [SEED_IT_ADMIN];
   }
 
-  // Fix mistaken seed: SMTP mailbox was stored as IT Admin login
-  let changed = false;
-  const migrated = admins.map((a) => {
-    if (a.email.toLowerCase() === LEGACY_IT_EMAIL) {
-      changed = true;
-      return { ...a, email: SEED_IT_ADMIN.email, full_name: a.full_name || 'IT Admin', role: 'super_admin' as const };
+  let hasItAdmin = false;
+  const result: AdminProfile[] = [];
+  for (const a of admins) {
+    if (a.email?.toLowerCase() === LEGACY_IT_EMAIL) {
+      const migrated = { ...a, email: SEED_IT_ADMIN.email, full_name: a.full_name || 'IT Admin', role: 'super_admin' as const };
+      await supabase.from('admin_users').upsert(migrated, { onConflict: 'id' });
+      result.push(migrated);
+      hasItAdmin = true;
+    } else {
+      if (a.email?.toLowerCase() === SEED_IT_ADMIN.email) hasItAdmin = true;
+      result.push(a);
     }
-    return a;
-  });
+  }
 
-  const hasItAdmin = migrated.some((a) => a.email.toLowerCase() === SEED_IT_ADMIN.email);
   if (!hasItAdmin) {
-    migrated.unshift(SEED_IT_ADMIN);
-    changed = true;
+    await supabase.from('admin_users').upsert(SEED_IT_ADMIN, { onConflict: 'id' });
+    result.unshift(SEED_IT_ADMIN);
   }
 
-  if (changed) {
-    await saveAdmins(migrated);
-    return migrated;
-  }
-
-  return admins;
-}
-
-async function saveAdmins(admins: AdminProfile[]): Promise<AdminProfile[]> {
-  const redis = getRedis();
-  await redis.del(LIST_KEY);
-  // newest first via lpush oldest→newest reverse
-  for (const admin of [...admins].reverse()) {
-    await redis.lpush(LIST_KEY, JSON.stringify(admin));
-  }
-  return admins;
+  return result;
 }
 
 export default async function handler(req: any, res: any) {
@@ -106,27 +67,16 @@ export default async function handler(req: any, res: any) {
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
-  // Check Redis config first — fail fast with clear message
-  try {
-    getRedis(); // throws if env vars missing
-  } catch (configErr: any) {
-    console.error('Admins API: Redis not configured:', configErr?.message);
+  if (!isSupabaseEnvConfigured()) {
     if (req.method === 'GET') {
       return res.status(200).json({ admins: [SEED_IT_ADMIN], count: 1 });
     }
-    return res.status(503).json({ error: 'Redis not configured. Add KV env vars in Vercel.' });
+    return res.status(503).json({ error: 'Supabase not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Vercel.' });
   }
 
   try {
-    let body = req.body;
-    if (typeof body === 'string') {
-      try {
-        body = JSON.parse(body);
-      } catch {
-        body = {};
-      }
-    }
-    body = body || {};
+    const supabase = getSupabase();
+    const body = parseJsonBody(req.body) || {};
 
     if (req.method === 'GET') {
       const admins = await listAdmins();
@@ -138,14 +88,20 @@ export default async function handler(req: any, res: any) {
       if (!admin?.email || !admin?.id) {
         return res.status(400).json({ error: 'Admin id and email are required' });
       }
-      const current = await listAdmins();
       const email = String(admin.email).trim().toLowerCase();
-      const next = [
-        { ...admin, email },
-        ...current.filter((a) => a.id !== admin.id && a.email.toLowerCase() !== email),
-      ];
-      await saveAdmins(next);
-      return res.status(201).json({ admins: next, admin: next[0] });
+      const record = {
+        ...admin,
+        email,
+        created_at: admin.created_at || new Date().toISOString(),
+      };
+
+      // Remove any duplicate email with different id
+      await supabase.from('admin_users').delete().eq('email', email).neq('id', admin.id);
+      const { error } = await supabase.from('admin_users').upsert(record, { onConflict: 'id' });
+      if (error) throw error;
+
+      const next = await listAdmins();
+      return res.status(201).json({ admins: next, admin: record });
     }
 
     if (req.method === 'PUT') {
@@ -153,12 +109,14 @@ export default async function handler(req: any, res: any) {
       if (!admin?.id) {
         return res.status(400).json({ error: 'Admin id is required' });
       }
-      const current = await listAdmins();
       const email = String(admin.email || '').trim().toLowerCase();
-      const next = current.map((a) =>
-        a.id === admin.id ? { ...a, ...admin, email: email || a.email } : a
-      );
-      await saveAdmins(next);
+      const updates: Record<string, any> = { ...admin };
+      if (email) updates.email = email;
+
+      const { error } = await supabase.from('admin_users').update(updates).eq('id', admin.id);
+      if (error) throw error;
+
+      const next = await listAdmins();
       return res.status(200).json({ admins: next });
     }
 
@@ -168,7 +126,6 @@ export default async function handler(req: any, res: any) {
 
       const current = await listAdmins();
       const target = current.find((a) => a.id === id);
-      // Never allow deleting the last super_admin
       if (target?.role === 'super_admin') {
         const superCount = current.filter((a) => a.role === 'super_admin').length;
         if (superCount <= 1) {
@@ -176,12 +133,10 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      const next = current.filter((a) => a.id !== id);
-      if (next.length === 0) {
-        await saveAdmins([SEED_IT_ADMIN]);
-        return res.status(200).json({ admins: [SEED_IT_ADMIN], deleted: 1 });
-      }
-      await saveAdmins(next);
+      const { error } = await supabase.from('admin_users').delete().eq('id', id);
+      if (error) throw error;
+
+      const next = await listAdmins();
       return res.status(200).json({ admins: next, deleted: 1 });
     }
 

@@ -1,5 +1,5 @@
-import { Redis } from '@upstash/redis';
 import nodemailer from 'nodemailer';
+import { getSupabase, isSupabaseEnvConfigured } from './_supabase';
 
 // ─── Types ───
 type EmailTier = 'admin' | 'hr' | 'plant_head' | 'top_management';
@@ -67,33 +67,10 @@ type ActionTakenEntry = {
   created_at: string;
 };
 
-const FEEDBACK_KEY = 'canteen:feedback:list';
-const SETTINGS_KEY = 'canteen:settings';
-const PLANTS_KEY = 'canteen:plants';
-const ACTIONS_KEY = 'canteen:actions:list';
-const EMAIL_LOGS_KEY = 'canteen:email_logs:list';
-
 const PLANTS_LOCAL_FALLBACK: StoredPlant[] = [
   { id: 'plant-1', name: 'PG TECHNOPLAST', code: '2040', location: 'BHIWADI', display_name: 'BHIWADI — PGTL (2040)', is_active: true },
   { id: 'plant-2', name: 'NEXT GENERATION MANUFACTURING', code: '4020', location: 'BHIWADI', display_name: 'BHIWADI — NGM (4020)', is_active: true },
 ];
-
-function getRedis(): Redis {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) throw new Error('Missing Redis credentials');
-  return new Redis({ url, token });
-}
-
-function parseEntry<T>(raw: unknown): T | null {
-  try {
-    const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!value || typeof value !== 'object') return null;
-    return value as T;
-  } catch {
-    return null;
-  }
-}
 
 function getTransporter() {
   const host = process.env.SMTP_HOST || 'smtp.office365.com';
@@ -579,15 +556,19 @@ export default async function handler(req: any, res: any) {
     const requestedEmail = body.email || body.test_email || '';
     const requestedPlantId = body.plant_id ? String(body.plant_id).trim() : '';
 
-    const redis = getRedis();
+    if (!isSupabaseEnvConfigured()) {
+      return res.status(200).json({ ok: false, skipped: true, reason: 'Supabase not configured' });
+    }
+
+    const supabase = getSupabase();
 
     // 1. Fetch system settings
-    const rawSettings = await redis.get(SETTINGS_KEY);
-    const settings = rawSettings
-      ? typeof rawSettings === 'string'
-        ? JSON.parse(rawSettings)
-        : rawSettings
-      : {};
+    const { data: settingsRow } = await supabase
+      .from('system_settings')
+      .select('*')
+      .eq('id', 'default')
+      .maybeSingle();
+    const settings = settingsRow || {};
 
     const emailTiersConfig = settings.email_tiers || {
       enabled: true,
@@ -613,12 +594,9 @@ export default async function handler(req: any, res: any) {
     // 2. Fetch Plants
     let plantsList: StoredPlant[] = PLANTS_LOCAL_FALLBACK;
     try {
-      const rawPlants = await redis.get(PLANTS_KEY);
-      if (rawPlants) {
-        const parsed = typeof rawPlants === 'string' ? JSON.parse(rawPlants) : rawPlants;
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          plantsList = parsed.filter((p: any) => p && p.is_active !== false);
-        }
+      const { data: plantsData } = await supabase.from('plants').select('*');
+      if (Array.isArray(plantsData) && plantsData.length > 0) {
+        plantsList = (plantsData as StoredPlant[]).filter((p) => p && p.is_active !== false);
       }
     } catch (e) {
       console.warn('[daily-digest] Using fallback plants:', e);
@@ -628,20 +606,20 @@ export default async function handler(req: any, res: any) {
     plantsList.forEach((p) => plantsMap.set(p.id, p));
 
     // 3. Fetch All Feedbacks
-    const rows = await redis.lrange(FEEDBACK_KEY, 0, 999);
-    const allFeedbacks: StoredFeedback[] = [];
-    for (const row of rows || []) {
-      const entry = parseEntry<StoredFeedback>(row);
-      if (entry?.id) allFeedbacks.push(entry);
-    }
+    const { data: fbRows } = await supabase
+      .from('feedback_entries')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(1000);
+    const allFeedbacks: StoredFeedback[] = (fbRows || []) as StoredFeedback[];
 
     // 4. Fetch Actions
-    const actionRows = await redis.lrange(ACTIONS_KEY, 0, 999);
-    const allActions: ActionTakenEntry[] = [];
-    for (const row of actionRows || []) {
-      const act = parseEntry<ActionTakenEntry>(row);
-      if (act?.id) allActions.push(act);
-    }
+    const { data: actRows } = await supabase
+      .from('actions')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(1000);
+    const allActions: ActionTakenEntry[] = (actRows || []) as ActionTakenEntry[];
 
     // Current IST Time calculation
     const nowIST = getISTDate();
@@ -672,7 +650,7 @@ export default async function handler(req: any, res: any) {
     const transporter = getTransporter();
     const dispatchedResults: Array<any> = [];
 
-    // Helper to log delivery to Redis
+    // Helper to log delivery to Supabase
     async function recordDeliveryLog(log: {
       tier: EmailTier;
       recipient_email: string;
@@ -694,8 +672,7 @@ export default async function handler(req: any, res: any) {
           timestamp: new Date().toISOString(),
           ...log,
         };
-        await redis.lpush(EMAIL_LOGS_KEY, JSON.stringify(entry));
-        await redis.ltrim(EMAIL_LOGS_KEY, 0, 500);
+        await supabase.from('email_logs').insert(entry);
       } catch (err) {
         console.warn('[daily-digest] Failed to record log:', err);
       }
@@ -756,7 +733,11 @@ export default async function handler(req: any, res: any) {
       // Deduplication check
       const sentKey = `canteen:mail:sent:${targetTier}:${email}:${todayDateKey}`;
       if (!forceSend && !isTestMode) {
-        const alreadySent = await redis.get(sentKey);
+        const { data: alreadySent } = await supabase
+          .from('digest_locks')
+          .select('lock_key')
+          .eq('lock_key', sentKey)
+          .maybeSingle();
         if (alreadySent) {
           console.log(`[daily-digest] Already sent ${targetTier} email to ${email} today.`);
           return;
@@ -861,9 +842,11 @@ export default async function handler(req: any, res: any) {
           html,
         });
 
-        // Set sent lock in Redis (24h TTL)
+        // Set sent lock in Supabase
         if (!forceSend && !isTestMode) {
-          await redis.set(sentKey, new Date().toISOString(), { ex: 86400 });
+          await supabase
+            .from('digest_locks')
+            .upsert({ lock_key: sentKey, sent_at: new Date().toISOString() }, { onConflict: 'lock_key' });
         }
 
         await recordDeliveryLog({

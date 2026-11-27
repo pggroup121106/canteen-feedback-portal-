@@ -1,19 +1,18 @@
-import { Redis } from '@upstash/redis';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
+import { getSupabase, isSupabaseEnvConfigured, parseJsonBody } from './_supabase';
 
 type AdminProfile = {
   id: string;
   employee_id?: string;
   email: string;
   full_name: string;
-  role: 'super_admin' | 'hr_admin' | 'canteen_admin' | 'read_only_admin';
+  role: 'super_admin' | 'it_admin' | 'hr_admin' | 'canteen_admin' | 'read_only_admin';
   location?: string;
   plant_id?: string;
   created_at?: string;
 };
 
-const ADMINS_LIST_KEY = 'canteen:admins:list';
 const SEED_IT_ADMIN: AdminProfile = {
   id: 'admin-it-1',
   email: 'software.2040@pgel.in',
@@ -22,48 +21,31 @@ const SEED_IT_ADMIN: AdminProfile = {
   created_at: new Date().toISOString(),
 };
 
-function getRedis(): Redis {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) {
-    throw new Error('Missing KV_REST_API_URL / KV_REST_API_TOKEN');
-  }
-  return new Redis({ url, token });
-}
+const SEED_SUPER_ADMIN_EMAILS = [
+  'software.2040@pgel.in',
+  'verify.software2040@pgel.in',
+];
 
-function parseAdmin(raw: unknown): AdminProfile | null {
-  try {
-    const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!value || typeof value !== 'object' || !('email' in (value as object))) return null;
-    return value as AdminProfile;
-  } catch {
-    return null;
-  }
-}
-
-async function findAuthorizedAdmin(redis: Redis, email: string): Promise<AdminProfile | null> {
+async function findAuthorizedAdmin(email: string): Promise<AdminProfile | null> {
   const normalized = email.trim().toLowerCase();
-  
-  // Quick fallback check for seed IT admin
-  if (normalized === SEED_IT_ADMIN.email.toLowerCase()) {
-    return SEED_IT_ADMIN;
+
+  if (SEED_SUPER_ADMIN_EMAILS.includes(normalized)) {
+    return { ...SEED_IT_ADMIN, email: normalized };
   }
 
   try {
-    const rows = await redis.lrange(ADMINS_LIST_KEY, 0, 999);
-    for (const row of rows || []) {
-      const admin = parseAdmin(row);
-      if (admin?.email && admin.email.trim().toLowerCase() === normalized) {
-        return admin;
-      }
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from('admin_users')
+      .select('*')
+      .ilike('email', normalized)
+      .maybeSingle();
+
+    if (!error && data) {
+      return data as AdminProfile;
     }
   } catch (err) {
-    console.warn('[send-otp] Failed to fetch admins list from Redis:', err);
-  }
-
-  // Also allow super admin fallback by default
-  if (normalized === 'verify.software2040@pgel.in' || normalized === 'software.2040@pgel.in') {
-    return SEED_IT_ADMIN;
+    console.warn('[send-otp] Failed to fetch admin from Supabase:', err);
   }
 
   return null;
@@ -104,17 +86,11 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    let body = req.body;
-    if (typeof body === 'string') {
-      try {
-        body = JSON.parse(body);
-      } catch {
-        return res.status(400).json({ error: 'Please enter a valid company email address.' });
-      }
+    const body = parseJsonBody(req.body);
+    if (body === null) {
+      return res.status(400).json({ error: 'Please enter a valid company email address.' });
     }
-    body = body || {};
 
-    // Accepts either { email: "..." } or { to: "..." }
     const rawEmail = body.email || body.to;
     if (!rawEmail || typeof rawEmail !== 'string') {
       return res.status(400).json({ error: 'Please enter a valid company email address.' });
@@ -125,37 +101,33 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ error: 'Please enter a valid company email address.' });
     }
 
-    let redis: Redis | null = null;
-    try {
-      redis = getRedis();
-    } catch (redisErr) {
-      console.warn('[send-otp] Redis not available, using in-memory fallback:', redisErr);
-    }
+    const hasSupabase = isSupabaseEnvConfigured();
 
     // 1. Verify User exists in Canteen Admin / Authorized list
-    if (redis) {
-      const admin = await findAuthorizedAdmin(redis, cleanEmail);
+    if (hasSupabase) {
+      const admin = await findAuthorizedAdmin(cleanEmail);
       if (!admin) {
         return res.status(403).json({ error: 'Please enter a valid company email address.' });
       }
     }
 
-    // 2. Cooldown & Rate Limiting
-    const rateKey = `canteen:otp:rate:${cleanEmail}`;
-    const otpKey = `canteen:otp:${cleanEmail}`;
     const now = Date.now();
 
-    if (redis) {
+    // 2. Cooldown & Rate Limiting in Supabase
+    if (hasSupabase) {
       try {
-        const existingRateRaw = await redis.get(rateKey);
-        if (existingRateRaw) {
-          const rateData = typeof existingRateRaw === 'string' ? JSON.parse(existingRateRaw) : existingRateRaw;
-          if (rateData?.last_sent && now - rateData.last_sent < 15 * 1000) {
-            const remaining = Math.ceil((15 * 1000 - (now - rateData.last_sent)) / 1000);
-            return res.status(429).json({
-              error: `Please wait ${remaining} seconds before requesting another OTP.`,
-            });
-          }
+        const supabase = getSupabase();
+        const { data: existingSession } = await supabase
+          .from('otp_sessions')
+          .select('last_sent_at')
+          .eq('email', cleanEmail)
+          .maybeSingle();
+
+        if (existingSession?.last_sent_at && now - Number(existingSession.last_sent_at) < 15 * 1000) {
+          const remaining = Math.ceil((15 * 1000 - (now - Number(existingSession.last_sent_at))) / 1000);
+          return res.status(429).json({
+            error: `Please wait ${remaining} seconds before requesting another OTP.`,
+          });
         }
       } catch (rateErr) {
         console.warn('[send-otp] Rate check error:', rateErr);
@@ -170,24 +142,25 @@ export default async function handler(req: any, res: any) {
 
     const otp = clientProvidedOtp || crypto.randomInt(100000, 1000000).toString();
 
-    // 4. Store OTP in Redis (Valid for 10 minutes)
-    if (redis) {
+    // 4. Store OTP in Supabase (Valid for 10 minutes)
+    if (hasSupabase) {
       try {
-        const otpPayload = {
-          otp,
-          email: cleanEmail,
-          attempts: 0,
-          created_at: now,
-          expires_at: now + 10 * 60 * 1000,
-        };
-        await redis.set(otpKey, JSON.stringify(otpPayload), { ex: 600 });
-        await redis.set(
-          rateKey,
-          JSON.stringify({ last_sent: now }),
-          { ex: 600 }
+        const supabase = getSupabase();
+        const { error: upsertErr } = await supabase.from('otp_sessions').upsert(
+          {
+            email: cleanEmail,
+            otp,
+            attempts: 0,
+            last_sent_at: now,
+            expires_at: now + 10 * 60 * 1000,
+          },
+          { onConflict: 'email' }
         );
+        if (upsertErr) {
+          console.warn('[send-otp] Failed to store OTP in Supabase:', upsertErr);
+        }
       } catch (storeErr) {
-        console.warn('[send-otp] Failed to store OTP in Redis:', storeErr);
+        console.warn('[send-otp] Failed to store OTP in Supabase:', storeErr);
       }
     }
 
@@ -248,7 +221,6 @@ export default async function handler(req: any, res: any) {
         html: htmlBody,
       });
 
-      // 9-second race — safely under Vercel's 10s limit, enough for Office365
       const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error('SMTP timeout: Office 365 did not respond within 9 seconds')), 9000)
       );
@@ -264,8 +236,6 @@ export default async function handler(req: any, res: any) {
     } catch (smtpErr: any) {
       const smtpMsg = smtpErr?.message || String(smtpErr);
       console.warn('[send-otp] SMTP delivery warning:', smtpMsg);
-      // OTP is already stored in Redis — user can still verify if they receive email later
-      // Return smtp_failed flag so frontend can show better message
       return res.status(200).json({
         ok: true,
         success: true,

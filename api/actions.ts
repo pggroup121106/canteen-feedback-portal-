@@ -1,4 +1,4 @@
-import { Redis } from '@upstash/redis';
+import { getSupabase, isSupabaseEnvConfigured, parseJsonBody } from './_supabase';
 
 type ActionStatus = 'Pending' | 'In Progress' | 'Action Taken' | 'Closed';
 
@@ -20,7 +20,7 @@ type ActionTakenEntry = {
   action_description: string;
   responsible_person: string;
   responsible_dept: string;
-  action_date: string; // YYYY-MM-DD
+  action_date: string;
   status: ActionStatus;
   created_at: string;
   updated_at: string;
@@ -28,56 +28,7 @@ type ActionTakenEntry = {
   audit_trail: ActionAuditLog[];
 };
 
-type StoredFeedback = Record<string, unknown> & {
-  id: string;
-  created_at: string;
-};
-
-const ACTIONS_KEY = 'canteen:actions:list';
-const FEEDBACK_KEY = 'canteen:feedback:list';
-
-function getRedis(): Redis {
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) {
-    throw new Error('Missing KV_REST_API_URL / KV_REST_API_TOKEN');
-  }
-  return new Redis({ url, token });
-}
-
-function parseEntry<T>(raw: unknown): T | null {
-  try {
-    const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!value || typeof value !== 'object') return null;
-    return value as T;
-  } catch {
-    return null;
-  }
-}
-
-async function listActions(): Promise<ActionTakenEntry[]> {
-  const redis = getRedis();
-  try {
-    const rows = await redis.lrange(ACTIONS_KEY, 0, 999);
-    const seen = new Set<string>();
-    const entries: ActionTakenEntry[] = [];
-
-    for (const row of rows || []) {
-      const entry = parseEntry<ActionTakenEntry>(row);
-      if (!entry?.id || seen.has(entry.id)) continue;
-      seen.add(entry.id);
-      entries.push(entry);
-    }
-
-    return entries.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  } catch (err) {
-    console.error('[actions] listActions error:', err);
-    return [];
-  }
-}
-
 async function syncFeedbacksWithAction(
-  redis: Redis,
   feedbackIds: string[],
   actionData: {
     status: ActionStatus;
@@ -87,40 +38,19 @@ async function syncFeedbacksWithAction(
   }
 ) {
   try {
-    const targetIds = new Set(feedbackIds);
-    if (targetIds.size === 0) return;
+    if (!feedbackIds || feedbackIds.length === 0) return;
+    const supabase = getSupabase();
+    const isResolved = actionData.status === 'Closed' || actionData.status === 'Action Taken';
 
-    const rows = await redis.lrange(FEEDBACK_KEY, 0, 999);
-    if (!rows || rows.length === 0) return;
-
-    const updatedFeedbacks: StoredFeedback[] = [];
-    let hasModifications = false;
-
-    for (const row of rows) {
-      const fb = parseEntry<StoredFeedback>(row);
-      if (!fb?.id) continue;
-
-      if (targetIds.has(fb.id)) {
-        hasModifications = true;
-        const isResolved = actionData.status === 'Closed' || actionData.status === 'Action Taken';
-        updatedFeedbacks.push({
-          ...fb,
-          action_status: isResolved ? 'resolved' : 'pending',
-          action_taken: actionData.action_description,
-          action_by: actionData.responsible_person,
-          action_at: actionData.action_date,
-        });
-      } else {
-        updatedFeedbacks.push(fb);
-      }
-    }
-
-    if (hasModifications) {
-      await redis.del(FEEDBACK_KEY);
-      for (const item of [...updatedFeedbacks].reverse()) {
-        await redis.lpush(FEEDBACK_KEY, JSON.stringify(item));
-      }
-    }
+    await supabase
+      .from('feedback_entries')
+      .update({
+        action_status: isResolved ? 'resolved' : 'pending',
+        action_taken: actionData.action_description,
+        action_by: actionData.responsible_person,
+        action_at: actionData.action_date,
+      })
+      .in('id', feedbackIds);
   } catch (syncErr) {
     console.warn('[actions] syncFeedbacksWithAction error:', syncErr);
   }
@@ -136,30 +66,32 @@ export default async function handler(req: any, res: any) {
     return res.status(200).end();
   }
 
-  try {
-    const redis = getRedis();
+  if (!isSupabaseEnvConfigured()) {
+    if (req.method === 'GET') return res.status(200).json({ ok: true, actions: [], count: 0 });
+    return res.status(503).json({ error: 'Supabase not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Vercel.' });
+  }
 
-    // 1. GET ALL ACTIONS
+  try {
+    const supabase = getSupabase();
+
     if (req.method === 'GET') {
       const plantId = req.query?.plant_id ? String(req.query.plant_id).trim() : '';
-      let actions = await listActions();
+      let query = supabase.from('actions').select('*').order('created_at', { ascending: false });
       if (plantId && plantId !== 'all') {
-        actions = actions.filter((a) => a.plant_id === plantId);
+        query = query.eq('plant_id', plantId);
       }
+      const { data, error } = await query;
+      if (error) throw error;
+
+      const actions = (data || []) as ActionTakenEntry[];
       return res.status(200).json({ ok: true, actions, count: actions.length });
     }
 
-    // 2. CREATE NEW ACTION
     if (req.method === 'POST') {
-      let body = req.body;
-      if (typeof body === 'string') {
-        try {
-          body = JSON.parse(body);
-        } catch {
-          return res.status(400).json({ error: 'Invalid JSON body' });
-        }
+      const body = parseJsonBody(req.body);
+      if (body === null) {
+        return res.status(400).json({ error: 'Invalid JSON body' });
       }
-      body = body || {};
 
       const {
         issue_title,
@@ -207,11 +139,11 @@ export default async function handler(req: any, res: any) {
         ],
       };
 
-      await redis.lpush(ACTIONS_KEY, JSON.stringify(newAction));
+      const { error } = await supabase.from('actions').insert(newAction);
+      if (error) throw error;
 
-      // Sync with linked feedbacks
       if (newAction.feedback_ids.length > 0) {
-        await syncFeedbacksWithAction(redis, newAction.feedback_ids, {
+        await syncFeedbacksWithAction(newAction.feedback_ids, {
           status: newAction.status,
           action_description: newAction.action_description,
           responsible_person: newAction.responsible_person,
@@ -222,97 +154,76 @@ export default async function handler(req: any, res: any) {
       return res.status(201).json({ ok: true, action: newAction });
     }
 
-    // 3. UPDATE ACTION (Audit Log Captured)
     if (req.method === 'PUT') {
-      let body = req.body;
-      if (typeof body === 'string') {
-        try {
-          body = JSON.parse(body);
-        } catch {
-          return res.status(400).json({ error: 'Invalid JSON body' });
-        }
+      const body = parseJsonBody(req.body);
+      if (body === null) {
+        return res.status(400).json({ error: 'Invalid JSON body' });
       }
-      body = body || {};
 
       const { id, updates, updated_by = 'Admin', note } = body;
       if (!id || !updates || typeof updates !== 'object') {
         return res.status(400).json({ error: 'Action id and updates object required' });
       }
 
-      const existingActions = await listActions();
-      let updatedAction: ActionTakenEntry | null = null;
+      const { data: existing, error: fetchErr } = await supabase
+        .from('actions')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
 
-      const nextActions = existingActions.map((action) => {
-        if (action.id === id) {
-          const now = new Date().toISOString();
-          const prevStatus = action.status;
-          const nextStatus = updates.status || prevStatus;
-
-          const auditEntry: ActionAuditLog = {
-            updated_by: String(updated_by).trim(),
-            updated_at: now,
-            previous_status: prevStatus,
-            new_status: nextStatus,
-            note: note ? String(note).trim() : `Updated: ${Object.keys(updates).join(', ')}`,
-          };
-
-          updatedAction = {
-            ...action,
-            ...updates,
-            updated_at: now,
-            audit_trail: [auditEntry, ...(action.audit_trail || [])],
-          };
-          return updatedAction;
-        }
-        return action;
-      });
-
-      if (!updatedAction) {
+      if (fetchErr) throw fetchErr;
+      if (!existing) {
         return res.status(404).json({ error: 'Action entry not found' });
       }
 
-      await redis.del(ACTIONS_KEY);
-      for (const item of [...nextActions].reverse()) {
-        await redis.lpush(ACTIONS_KEY, JSON.stringify(item));
-      }
+      const now = new Date().toISOString();
+      const prevStatus = existing.status as ActionStatus;
+      const nextStatus = (updates.status || prevStatus) as ActionStatus;
 
-      // Sync linked feedbacks
-      if (updatedAction && Array.isArray((updatedAction as any).feedback_ids)) {
-        await syncFeedbacksWithAction(redis, (updatedAction as any).feedback_ids, {
-          status: (updatedAction as any).status,
-          action_description: (updatedAction as any).action_description,
-          responsible_person: (updatedAction as any).responsible_person,
-          action_date: (updatedAction as any).action_date,
+      const auditEntry: ActionAuditLog = {
+        updated_by: String(updated_by).trim(),
+        updated_at: now,
+        previous_status: prevStatus,
+        new_status: nextStatus,
+        note: note ? String(note).trim() : `Updated: ${Object.keys(updates).join(', ')}`,
+      };
+
+      const updatedPayload = {
+        ...updates,
+        updated_at: now,
+        audit_trail: [auditEntry, ...(existing.audit_trail || [])],
+      };
+
+      const { data: updatedAction, error: updateErr } = await supabase
+        .from('actions')
+        .update(updatedPayload)
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (updateErr) throw updateErr;
+
+      if (updatedAction && Array.isArray(updatedAction.feedback_ids)) {
+        await syncFeedbacksWithAction(updatedAction.feedback_ids, {
+          status: updatedAction.status,
+          action_description: updatedAction.action_description,
+          responsible_person: updatedAction.responsible_person,
+          action_date: updatedAction.action_date,
         });
       }
 
       return res.status(200).json({ ok: true, action: updatedAction });
     }
 
-    // 4. DELETE ACTION
     if (req.method === 'DELETE') {
-      let body = req.body;
-      if (typeof body === 'string') {
-        try {
-          body = JSON.parse(body);
-        } catch {
-          body = {};
-        }
-      }
-      body = body || {};
-
+      const body = parseJsonBody(req.body) || {};
       const id = req.query?.id || body.id;
       if (!id) {
         return res.status(400).json({ error: 'Action id is required' });
       }
 
-      const existingActions = await listActions();
-      const filtered = existingActions.filter((a) => a.id !== id);
-
-      await redis.del(ACTIONS_KEY);
-      for (const item of [...filtered].reverse()) {
-        await redis.lpush(ACTIONS_KEY, JSON.stringify(item));
-      }
+      const { error } = await supabase.from('actions').delete().eq('id', id);
+      if (error) throw error;
 
       return res.status(200).json({ ok: true, deleted: id });
     }

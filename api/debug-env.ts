@@ -1,33 +1,37 @@
+import { getSupabase } from './_supabase';
+
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'no-store');
 
-  const kvUrl = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
-  const kvToken = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+  const supaUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
+  const supaKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    '';
   const smtpHost = process.env.SMTP_HOST || '';
   const smtpUser = process.env.SMTP_USER || '';
 
-  // Test Redis connection
-  let redisStatus = 'NOT_CONFIGURED';
-  if (kvUrl && kvToken) {
+  let supabaseStatus = 'NOT_CONFIGURED';
+  if (supaUrl && supaKey) {
     try {
-      const { Redis } = await import('@upstash/redis');
-      const redis = new Redis({ url: kvUrl, token: kvToken });
-      await redis.ping();
-      redisStatus = 'CONNECTED';
+      const supabase = getSupabase();
+      const { error } = await supabase.from('plants').select('id').limit(1);
+      supabaseStatus = error ? `ERROR: ${error.message}` : 'CONNECTED';
     } catch (e: any) {
-      redisStatus = `ERROR: ${e?.message}`;
+      supabaseStatus = `ERROR: ${e?.message}`;
     }
   }
 
   return res.status(200).json({
     env: {
-      KV_REST_API_URL: kvUrl ? `${kvUrl.substring(0, 30)}...` : 'MISSING',
-      KV_REST_API_TOKEN: kvToken ? `${kvToken.substring(0, 10)}...` : 'MISSING',
+      SUPABASE_URL: supaUrl ? `${supaUrl.substring(0, 35)}...` : 'MISSING',
+      SUPABASE_KEY: supaKey ? `${supaKey.substring(0, 12)}...` : 'MISSING',
       SMTP_HOST: smtpHost || 'MISSING',
       SMTP_USER: smtpUser || 'MISSING',
     },
-    redis: redisStatus,
+    supabase: supabaseStatus,
     node_env: process.env.NODE_ENV || 'unknown',
   });
 }
