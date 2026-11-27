@@ -82,7 +82,10 @@ export default async function handler(req: any, res: any) {
       try {
         body = JSON.parse(body);
       } catch {
-        return res.status(400).json({ error: 'Invalid OTP. Please try again.' });
+        return res.status(400).json({
+        error: 'Invalid OTP. Please try again.',
+        debug: { stored_len: storedOtp.length, entered_len: cleanOtp.length, attempt: updatedAttempts },
+      });
       }
     }
     body = body || {};
@@ -98,7 +101,10 @@ export default async function handler(req: any, res: any) {
     const cleanOtp = String(rawOtp || '').trim();
 
     if (!cleanOtp || cleanOtp.length !== 6 || !/^\d{6}$/.test(cleanOtp)) {
-      return res.status(400).json({ error: 'Invalid OTP. Please try again.' });
+      return res.status(400).json({
+        error: 'Invalid OTP. Please try again.',
+        debug: { stored_len: storedOtp.length, entered_len: cleanOtp.length, attempt: updatedAttempts },
+      });
     }
 
     const redis = getRedis();
@@ -145,8 +151,9 @@ export default async function handler(req: any, res: any) {
       return res.status(429).json({ error: 'Too many attempts. Please request a new OTP.' });
     }
 
-    // 4. Validate OTP Value
-    if (stored.otp !== cleanOtp) {
+    // 4. Validate OTP — compare as strings (Upstash may deserialize numbers)
+    const storedOtp = String(stored.otp).trim();
+    if (storedOtp !== cleanOtp) {
       const updatedAttempts = (stored.attempts || 0) + 1;
 
       if (updatedAttempts >= 5) {
@@ -162,7 +169,10 @@ export default async function handler(req: any, res: any) {
         { ex: remainingSeconds }
       );
 
-      return res.status(400).json({ error: 'Invalid OTP. Please try again.' });
+      return res.status(400).json({
+        error: 'Invalid OTP. Please try again.',
+        debug: { stored_len: storedOtp.length, entered_len: cleanOtp.length, attempt: updatedAttempts },
+      });
     }
 
     // 5. Successful Verification: Delete OTP immediately (Single-Use Guarantee)

@@ -54,6 +54,9 @@ export const AdminLogin: React.FC<Props> = ({ onLoginSuccess }) => {
       }
 
       toast.success(res.message || 'OTP has been sent to your registered email.');
+      if (res.smtp_failed) {
+        toast.warning('Email delivery issue — check Spam/Junk folder or wait & try Resend OTP.', { duration: 6000 });
+      }
       setStep('otp');
       setResendCooldown(30);
     } catch (err: any) {

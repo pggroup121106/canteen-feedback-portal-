@@ -4,6 +4,7 @@ export interface RequestOtpResponse {
   ok: boolean;
   message?: string;
   error?: string;
+  smtp_failed?: boolean;
 }
 
 export interface VerifyOtpResponse {
@@ -36,6 +37,7 @@ export const requestLoginOTP = async (email: string): Promise<RequestOtpResponse
     return {
       ok: true,
       message: data?.message || 'OTP has been sent to your registered email.',
+      smtp_failed: data?.smtp_failed || false,
     };
   } catch (err: any) {
     return {

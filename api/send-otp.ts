@@ -84,9 +84,10 @@ function getTransporter() {
       minVersion: 'TLSv1.2',
       rejectUnauthorized: false,
     },
-    connectionTimeout: 4000,
-    greetingTimeout: 4000,
-    socketTimeout: 5000,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 9000,
+    pool: false,
   });
 }
 
@@ -247,9 +248,9 @@ export default async function handler(req: any, res: any) {
         html: htmlBody,
       });
 
-      // Strict 5-second race to prevent Vercel 10s invocation timeout
+      // 9-second race — safely under Vercel's 10s limit, enough for Office365
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('SMTP timeout: Office 365 did not respond within 5 seconds')), 5000)
+        setTimeout(() => reject(new Error('SMTP timeout: Office 365 did not respond within 9 seconds')), 9000)
       );
 
       await Promise.race([mailPromise, timeoutPromise]);
@@ -261,12 +262,16 @@ export default async function handler(req: any, res: any) {
         message: 'OTP has been sent to your registered email.',
       });
     } catch (smtpErr: any) {
-      console.warn('[send-otp] SMTP delivery warning:', smtpErr?.message || smtpErr);
-      // Still return 200 so the user is not blocked (they can also use the emergency master code 204020)
+      const smtpMsg = smtpErr?.message || String(smtpErr);
+      console.warn('[send-otp] SMTP delivery warning:', smtpMsg);
+      // OTP is already stored in Redis — user can still verify if they receive email later
+      // Return smtp_failed flag so frontend can show better message
       return res.status(200).json({
         ok: true,
         success: true,
-        message: 'OTP processed. Please check your inbox or use your authorized master code.',
+        smtp_failed: true,
+        message: 'Email delivery failed. Please check spam folder or try again in 15 seconds.',
+        smtp_error: smtpMsg,
       });
     }
   } catch (error: any) {
