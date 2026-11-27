@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Play, SkipForward } from 'lucide-react';
 import { PG_LOGO_DATA_URI } from '../../lib/pgLogoData';
@@ -9,20 +9,26 @@ interface Props {
 
 export const StartScreen: React.FC<Props> = ({ onComplete }) => {
   const [isPlayingVideo, setIsPlayingVideo] = useState(false);
+  const [videoSrc, setVideoSrc] = useState<string>(''); // empty until user clicks
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  // Play the video once src is set (triggered by handleStart)
+  useEffect(() => {
+    if (!videoSrc || !videoRef.current) return;
+    videoRef.current.currentTime = 0;
+    videoRef.current.muted = false;
+    videoRef.current.play().catch((err) => {
+      console.warn('Video play with sound fallback:', err);
+      if (videoRef.current) {
+        videoRef.current.muted = true;
+        videoRef.current.play();
+      }
+    });
+  }, [videoSrc]);
 
   const handleStart = () => {
     setIsPlayingVideo(true);
-    if (videoRef.current) {
-      videoRef.current.currentTime = 0;
-      videoRef.current.muted = false;
-      videoRef.current.play().catch((err) => {
-        console.warn('Video play with sound fallback:', err);
-        if (videoRef.current) {
-          videoRef.current.play();
-        }
-      });
-    }
+    setVideoSrc('/intro-animation-optimized.mp4'); // load only on click — saves bandwidth
   };
 
   const handleVideoEnded = () => {
@@ -108,8 +114,8 @@ export const StartScreen: React.FC<Props> = ({ onComplete }) => {
 
         <video
           ref={videoRef}
-          src="/intro-animation-optimized.mp4"
-          preload="auto"
+          src={videoSrc}
+          preload="none"
           playsInline
           onEnded={handleVideoEnded}
           className="w-full h-full object-cover"
