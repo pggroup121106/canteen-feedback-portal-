@@ -54,6 +54,24 @@ export const INITIAL_PLANTS: Plant[] = [
     "display_name": "DMIC PGTL Greater NOIDA (2060)",
     "is_active": true,
     "notification_email": "canteen.2060@pgel.in"
+  },
+  {
+    "id": "plant-7",
+    "name": "PG1 NOIDA",
+    "code": "PG1",
+    "location": "NOIDA",
+    "display_name": "NOIDA — PG1",
+    "is_active": true,
+    "notification_email": "canteen.pg1@pgel.in"
+  },
+  {
+    "id": "plant-8",
+    "name": "PG ROORKEE",
+    "code": "ROORKEE",
+    "location": "ROORKEE",
+    "display_name": "ROORKEE — PGEL",
+    "is_active": true,
+    "notification_email": "canteen.roorkee@pgel.in"
   }
 ];
 
