@@ -45,6 +45,15 @@ export const INITIAL_PLANTS: Plant[] = [
     "display_name": "SUPA — NGM (Unit-III)",
     "is_active": true,
     "notification_email": "canteen.supa.ngm@pgel.in"
+  },
+  {
+    "id": "plant-6",
+    "name": "DMIC PGTL",
+    "code": "2060",
+    "location": "GREATER NOIDA",
+    "display_name": "DMIC PGTL Greater NOIDA (2060)",
+    "is_active": true,
+    "notification_email": "canteen.2060@pgel.in"
   }
 ];
 
