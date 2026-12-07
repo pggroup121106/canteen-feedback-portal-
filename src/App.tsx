@@ -136,7 +136,7 @@ export const App: React.FC = () => {
       }
     };
     pingDigest();
-    const interval = setInterval(pingDigest, 2 * 60 * 1000);
+    const interval = setInterval(pingDigest, 10 * 60 * 1000);
     return () => clearInterval(interval);
   }, []);
 
@@ -321,12 +321,13 @@ export const App: React.FC = () => {
     };
     window.addEventListener('storage', handleStorageChange);
 
-    // Only poll when an Admin is viewing the dashboard! Never on Employee Kiosk or QR links!
+    // Only poll when an Admin is actively viewing the dashboard (skip hidden tabs & kiosks)
     const pollInterval = setInterval(async () => {
       if (appModeRef.current !== 'admin_dashboard') return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const latest = await fetchFeedbacks(activeFiltersRef.current);
       checkAndNotifyNewFeedbacks(latest);
-    }, 15000);
+    }, 60000);
 
     return () => {
       unsubscribe();

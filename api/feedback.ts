@@ -55,6 +55,17 @@ export default async function handler(req: any, res: any) {
     const supabase = getSupabase();
 
     if (req.method === 'GET') {
+      const singleId = req.query?.id ? String(req.query.id).trim() : '';
+      if (singleId) {
+        const { data, error } = await supabase
+          .from('feedback_entries')
+          .select('*')
+          .eq('id', singleId)
+          .maybeSingle();
+        if (error) throw error;
+        return res.status(200).json({ feedback: data || null });
+      }
+
       const { data, error } = await supabase
         .from('feedback_entries')
         .select('*')
@@ -62,7 +73,23 @@ export default async function handler(req: any, res: any) {
         .limit(1000);
 
       if (error) throw error;
-      const feedbacks = (data || []) as StoredFeedback[];
+
+      // Strip heavy base64 images/video_url from list responses to avoid blowing Vercel Fast Origin Transfer.
+      // Preserve array length & truthiness with '__lazy__' so UI badges remain accurate; modal loads full media by ?id=
+      const feedbacks = ((data || []) as StoredFeedback[]).map((row: any) => {
+        const imgs = Array.isArray(row.images)
+          ? row.images.map((img: string) =>
+              typeof img === 'string' && (img.startsWith('data:') || img.length > 200) ? '__lazy__' : img
+            )
+          : [];
+        const vid =
+          typeof row.video_url === 'string' &&
+          (row.video_url.startsWith('data:') || row.video_url.length > 200)
+            ? '__lazy__'
+            : row.video_url;
+        return { ...row, images: imgs, video_url: vid };
+      });
+
       return res.status(200).json({ feedbacks, count: feedbacks.length });
     }
 

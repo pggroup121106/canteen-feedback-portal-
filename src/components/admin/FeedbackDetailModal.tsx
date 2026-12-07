@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, 
@@ -41,8 +41,50 @@ export const FeedbackDetailModal: React.FC<Props> = ({
 }) => {
   const [isActionModalOpen, setIsActionModalOpen] = useState<boolean>(false);
   const [activeMediaZoom, setActiveMediaZoom] = useState<string | null>(null);
+  const [loadedMedia, setLoadedMedia] = useState<{ id: string; images?: string[]; video_url?: string } | null>(null);
+  const [isLoadingMedia, setIsLoadingMedia] = useState<boolean>(false);
+
+  const needsLazyMedia = Boolean(
+    feedback &&
+      ((Array.isArray(feedback.images) && feedback.images.some((i) => i === '__lazy__')) ||
+        feedback.video_url === '__lazy__')
+  );
+
+  useEffect(() => {
+    if (!isOpen || !feedback || !needsLazyMedia) {
+      setLoadedMedia(null);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingMedia(true);
+    fetch(`/api/feedback?id=${encodeURIComponent(feedback.id)}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.feedback) {
+          setLoadedMedia({
+            id: feedback.id,
+            images: data.feedback.images,
+            video_url: data.feedback.video_url,
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingMedia(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, feedback?.id, needsLazyMedia]);
 
   if (!isOpen || !feedback) return null;
+
+  const resolvedImages =
+    loadedMedia?.id === feedback.id && loadedMedia.images ? loadedMedia.images : feedback.images;
+  const resolvedVideoUrl =
+    loadedMedia?.id === feedback.id && loadedMedia.video_url !== undefined
+      ? loadedMedia.video_url
+      : feedback.video_url;
 
   const isSatisfied = feedback.satisfaction_status === 'satisfied' || 
     (!feedback.satisfaction_status && feedback.overall_rating >= 4.0);
@@ -273,47 +315,61 @@ export const FeedbackDetailModal: React.FC<Props> = ({
               ) : null}
 
               {/* Attached Photos Gallery */}
-              {feedback.images && feedback.images.length > 0 && (
+              {resolvedImages && resolvedImages.length > 0 && (
                 <div className="space-y-2">
                   <div className="flex items-center gap-1.5 text-[10px] font-black uppercase text-slate-500 tracking-wider">
                     <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Attached Evidence Photos ({feedback.images.length}):</span>
+                    <span>Attached Evidence Photos ({resolvedImages.length}):</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    {feedback.images.map((img, idx) => (
-                      <div
-                        key={idx}
-                        className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 aspect-square cursor-pointer group"
-                        onClick={() => setActiveMediaZoom(img)}
-                      >
-                        <img
-                          src={img}
-                          alt={`Attachment ${idx + 1}`}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                        />
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[11px] font-bold">
-                          Click to view
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  {isLoadingMedia && resolvedImages.some((i) => i === '__lazy__') ? (
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-500 text-center">
+                      Loading evidence photos...
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {resolvedImages
+                        .filter((img) => img !== '__lazy__')
+                        .map((img, idx) => (
+                          <div
+                            key={idx}
+                            className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 aspect-square cursor-pointer group"
+                            onClick={() => setActiveMediaZoom(img)}
+                          >
+                            <img
+                              src={img}
+                              alt={`Attachment ${idx + 1}`}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[11px] font-bold">
+                              Click to view
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* Attached Video */}
-              {feedback.video_url && (
+              {resolvedVideoUrl && (
                 <div className="space-y-2">
                   <div className="flex items-center gap-1.5 text-[10px] font-black uppercase text-slate-500 tracking-wider">
                     <Video className="w-3.5 h-3.5 text-blue-600" />
                     <span>Attached Evidence Video:</span>
                   </div>
-                  <div className="rounded-2xl overflow-hidden border border-slate-200 bg-black aspect-video max-h-60">
-                    <video
-                      src={feedback.video_url}
-                      controls
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
+                  {isLoadingMedia && resolvedVideoUrl === '__lazy__' ? (
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-500 text-center">
+                      Loading evidence video...
+                    </div>
+                  ) : resolvedVideoUrl !== '__lazy__' ? (
+                    <div className="rounded-2xl overflow-hidden border border-slate-200 bg-black aspect-video max-h-60">
+                      <video
+                        src={resolvedVideoUrl}
+                        controls
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  ) : null}
                 </div>
               )}
 
